@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server'
-import { sessionCookie } from '@/lib/auth'
+import { sessionCookieFor } from '@/lib/auth'
 
-export async function POST() {
+export async function POST(request: Request) {
   const response = NextResponse.json({ ok: true })
-  response.cookies.set(sessionCookie.name, '', { ...sessionCookie.options, maxAge: 0 })
+  const cookie = sessionCookieFor(request, 0)
+  response.cookies.set(cookie.name, '', cookie.options)
   return response
 }

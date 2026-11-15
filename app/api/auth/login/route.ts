@@ -6,7 +6,8 @@ import {
   loginRateLimit,
   recordFailedLogin,
   REMEMBER_TTL_SECONDS,
-  sessionCookie,
+  SESSION_TTL_SECONDS,
+  sessionCookieFor,
   verifyCredentials,
 } from '@/lib/auth'
 
@@ -43,12 +44,8 @@ export async function POST(request: Request) {
   clearLoginAttempts(attemptKey)
 
   const response = NextResponse.json({ ok: true })
-  const options = remember
-    ? { ...sessionCookie.options, maxAge: REMEMBER_TTL_SECONDS }
-    : sessionCookie.options
-  const token = remember
-    ? createSessionToken(email.toLowerCase(), REMEMBER_TTL_SECONDS)
-    : createSessionToken(email.toLowerCase())
-  response.cookies.set(sessionCookie.name, token, options)
+  const ttl = remember ? REMEMBER_TTL_SECONDS : SESSION_TTL_SECONDS
+  const cookie = sessionCookieFor(request, ttl)
+  response.cookies.set(cookie.name, createSessionToken(email.toLowerCase(), ttl), cookie.options)
   return response
 }
