@@ -1,9 +1,9 @@
-import { createHmac, timingSafeEqual, createHash, randomBytes } from 'node:crypto'
+import { createHmac, timingSafeEqual, createHash } from 'node:crypto'
 import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
 
 export const COOKIE_NAME = 'hdp_admin_session'
-const SESSION_TTL_SECONDS = 60 * 60 * 8
+export const SESSION_TTL_SECONDS = 60 * 60 * 8
 export const REMEMBER_TTL_SECONDS = 60 * 60 * 24 * 30
 
 export const ADMIN_EMAIL = process.env.ADMIN_EMAIL ?? 'admin@hdp.uz'
@@ -15,11 +15,17 @@ interface AuthState {
   attempts: Map<string, { count: number; resetAt: number }>
 }
 
+// Fallback kalit barqaror bo'lishi shart: serverless yoki bir nechta instansiyada
+// tasodifiy kalit har so'rovda boshqa imzo hisoblab, sessiyani rad etadi.
+const fallbackSecret = createHash('sha256')
+  .update(`hdp-session-v1:${ADMIN_EMAIL}:${DEFAULT_ADMIN_PASSWORD}`)
+  .digest('base64url')
+
 const globalAuth = globalThis as typeof globalThis & { __hdpAuth?: AuthState; __hdpWarned?: boolean }
 const authState = (): AuthState =>
   (globalAuth.__hdpAuth ??= {
     password: DEFAULT_ADMIN_PASSWORD,
-    secret: process.env.AUTH_SECRET ?? randomBytes(32).toString('base64url'),
+    secret: process.env.AUTH_SECRET ?? fallbackSecret,
     attempts: new Map(),
   })
 
@@ -30,7 +36,7 @@ if (
   !globalAuth.__hdpWarned
 ) {
   globalAuth.__hdpWarned = true
-  console.warn('[auth] AUTH_SECRET o‘rnatilmagan — har ishga tushishda tasodifiy sessiya kaliti ishlatiladi.')
+  console.warn('[auth] AUTH_SECRET o‘rnatilmagan — barqaror zaxira kalit ishlatilmoqda.')
 }
 
 const sign = (payload: string) => createHmac('sha256', authState().secret).update(payload).digest('base64url')
@@ -111,9 +117,12 @@ export const verifySessionToken = (token: string | undefined): Session | null =>
   if (!payload || !signature) return null
   if (!safeEqual(sign(payload), signature)) return null
   try {
-    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString()) as Session
-    if (!parsed.email || parsed.expiresAt < Date.now()) return null
-    return parsed
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString()) as {
+      email?: string
+      exp?: number
+    }
+    if (!parsed.email || typeof parsed.exp !== 'number' || parsed.exp < Date.now()) return null
+    return { email: parsed.email, expiresAt: parsed.exp }
   } catch {
     return null
   }
@@ -130,16 +139,28 @@ export const requireSession = async (): Promise<Session> => {
   return session
 }
 
-export const sessionCookie = {
+const requestIsHttps = (request: Request): boolean => {
+  const forwarded = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase()
+  if (forwarded) return forwarded === 'https'
+  try {
+    return new URL(request.url).protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+// `secure` faqat haqiqiy HTTPS so'rovda qo'yiladi: aks holda brauzer cookie'ni
+// tashlab yuboradi va login'dan keyin ham foydalanuvchi /login'ga qaytadi.
+export const sessionCookieFor = (request: Request, maxAge: number = SESSION_TTL_SECONDS) => ({
   name: COOKIE_NAME,
   options: {
     httpOnly: true,
     sameSite: 'lax' as const,
-    secure: process.env.NODE_ENV === 'production',
+    secure: requestIsHttps(request),
     path: '/',
-    maxAge: SESSION_TTL_SECONDS,
+    maxAge,
   },
-}
+})
 
 export const demoCredentials = (): { email: string; password: string } | null =>
   !process.env.ADMIN_PASSWORD && authState().password === DEFAULT_ADMIN_PASSWORD
